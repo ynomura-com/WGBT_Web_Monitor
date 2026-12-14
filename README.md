@@ -6,8 +6,7 @@ M5Stack ATOM Lite と環境センサーユニット **ENV III**(SHT30 + QMP6988)
 - Wi-Fi につながらなければ、**ATOM Lite 自身がアクセスポイント(親機)になります**。Wi-Fi のない場所でも、スマホを直接つなげば見られます。
 - 本体の LED も、同じ危険度の色で光ります。
 
-<!-- 画面の写真を docs/screenshot.png に置いて、次の行のコメントを外してください -->
-<!-- ![screenshot](docs/screenshot.png) -->
+![screenshot](docs/screenshot.png) 
 
 ## 特長
 
