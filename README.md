@@ -60,6 +60,7 @@ const char* STA_PASS = "YOUR_PASSWORD";    // そのパスワード
 
 const char* AP_SSID = "WBGT-Monitor";      // 親機モードのときの名前
 const char* AP_PASS = "wbgt12345";         // 親機モードのパスワード(8文字以上)
+const int   AP_CHANNEL = 1;                // 親機モードの Wi-Fi チャネル(1〜13)
 ```
 
 **公開用のリポジトリに、自分の Wi-Fi のパスワードを書いたまま push しないでください。**
@@ -89,6 +90,8 @@ VS Code の PlatformIO では、フォルダーを開いて「Upload」を押す
 - `wbgt.local` は、お使いの端末が mDNS に対応していないと開けません。その場合は IP アドレスを直接入力してください。
 - 親機モードになった場合は、Wi-Fi が使えるようになっても自動では切り替わりません。ATOM Lite の電源を入れ直してください。
 - 画面の下に、現在のモード(Wi-Fi 接続 / AP モード)と IP アドレスが表示されます。
+- Wi-Fi チャネルを変えられるのは親機モードのときだけです。既存の Wi-Fi に接続するモードでは、ルーター側のチャネルに従います。
+- 近くに他の Wi-Fi が多くて親機モードが不安定なときは、`AP_CHANNEL` を 1、6、11 のうち空いているものに変えてみてください。
 
 ## 設定
 
@@ -97,6 +100,7 @@ VS Code の PlatformIO では、フォルダーを開いて「Upload」を押す
 | 項目 | 既定値 | 説明 |
 |---|---|---|
 | `STA_TIMEOUT_MS` | 15000 | Wi-Fi への接続を待つ時間(ミリ秒) |
+| `AP_CHANNEL` | 1 | 親機モードの Wi-Fi チャネル(1〜13)。範囲外の値は 1〜13 に丸められます |
 | `HOSTNAME` | `wbgt` | `http://wbgt.local/` の名前 |
 | `PIN_SDA` / `PIN_SCL` | 26 / 32 | I2C のピン |
 | `TEMP_OFFSET` | 0.0 | 気温の補正値(℃)。本体の熱で高めに出るときは負の値にします |
