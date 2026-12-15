@@ -19,6 +19,7 @@ const uint32_t STA_TIMEOUT_MS = 15000;      // この時間つながらなけれ
 
 const char* AP_SSID = "WBGT-Monitor";
 const char* AP_PASS = "wbgt12345";          // 8文字以上
+const int   AP_CHANNEL = 1;                 // 親機モードのWi-Fiチャネル(1〜13、日本の2.4GHz帯)
 
 const char* HOSTNAME = "wbgt";              // http://wbgt.local/ (STA時)
 
@@ -180,8 +181,9 @@ void startWiFi() {
     apMode = true;
     WiFi.disconnect(true);
     WiFi.mode(WIFI_AP);
-    WiFi.softAP(AP_SSID, AP_PASS);
-    Serial.printf("APモード開始  SSID=%s  http://%s/\n", AP_SSID, WiFi.softAPIP().toString().c_str());
+    int ch = constrain(AP_CHANNEL, 1, 13);   // 範囲外は丸める
+    WiFi.softAP(AP_SSID, AP_PASS, ch);
+    Serial.printf("APモード開始  SSID=%s  ch=%d  http://%s/\n", AP_SSID, ch, WiFi.softAPIP().toString().c_str());
   }
 }
 
