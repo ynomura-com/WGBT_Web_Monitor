@@ -85,8 +85,8 @@ const int   AP_CHANNEL = 1;                // 親機モードの Wi-Fi チャネ
 ### 2. ビルドと書き込み
 
 ```bash
-git clone <このリポジトリのURL>
-cd <リポジトリ名>
+git clone https://github.com/ynomura-com/WGBT_Web_Monitor
+cd WGBT_Web_Monitor
 pio run -t upload
 pio device monitor     # シリアルで接続状況を確認(115200 bps)
 ```
