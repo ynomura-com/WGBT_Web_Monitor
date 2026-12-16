@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// WBGT Web Monitor  M5Stack ATOM Lite + M5Stack ENV III (SHT30 + QMP6988)
+// WBGT Web Monitor  M5Stack ATOM Lite + ENV III (SHT30 + QMP6988) または BME280
+// センサーは起動時に自動で判別する(Grove端子)。
 // 既存WiFiに接続(STA)。失敗したら本機がアクセスポイント(AP)になる。
 // WBGTは温度・湿度からの簡易推定値(日射・輻射なしの室内/日陰向け)。
 
@@ -10,6 +11,7 @@
 #include <ESPmDNS.h>
 #include <Wire.h>
 #include <M5UnitENV.h>      // SHT30 / QMP6988 (M5Stack ENV III)
+#include "MiniBME280.h"    // BME280 (自作の最小ドライバー)
 #include <Adafruit_NeoPixel.h>
 
 // ================= 設定 =================
@@ -30,8 +32,9 @@ const float TEMP_OFFSET = 0.0f;             // センサー自己発熱の補正
 const uint32_t READ_INTERVAL_MS = 2000;
 // ========================================
 
-SHT3X sht3x;        // 温湿度 (I2C 0x44)
-QMP6988 qmp;        // 気圧   (I2C 0x70)
+SHT3X sht3x;        // ENV III: 温湿度 (I2C 0x44)
+QMP6988 qmp;        // ENV III: 気圧   (I2C 0x70)
+MiniBME280 bme;     // BME280 (I2C 0x76 / 0x77)
 bool shtReady = false, qmpReady = false;
 Adafruit_NeoPixel led(1, PIN_LED, NEO_GRB + NEO_KHZ800);
 WebServer server(80);
@@ -73,23 +76,87 @@ void setLed(int level, bool err) {
   led.show();
 }
 
-void initSensors() {
-  if (!shtReady) shtReady = sht3x.begin(&Wire, SHT3X_I2C_ADDR, PIN_SDA, PIN_SCL, 400000U);
-  if (!qmpReady) qmpReady = qmp.begin(&Wire, QMP6988_SLAVE_ADDRESS_L, PIN_SDA, PIN_SCL, 400000U);
+// ---------- センサー(ENV III / BME280 を自動判別) ----------
+enum SensorType { SENSOR_NONE, SENSOR_ENV3, SENSOR_BME280 };
+SensorType sensorType = SENSOR_NONE;
+bool bmpOnly = false;        // 湿度のない BMP280 が見つかった(非対応)
+int failCount = 0;           // 連続して読み取りに失敗した回数
+
+static bool i2cAck(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
+}
+
+const char* sensorName() {
+  switch (sensorType) {
+    case SENSOR_ENV3:   return "ENV III";
+    case SENSOR_BME280: return "BME280";
+    default:            return bmpOnly ? "BMP280-unsupported" : "none";
+  }
+}
+
+// I2Cを調べて接続中のセンサーを判別する。
+//  1) SHT30(0x44)があれば ENV III(気圧は QMP6988 0x70 から)
+//  2) なければ 0x76 / 0x77 に BME280 があるか調べる
+void detectSensor() {
+  sensorType = SENSOR_NONE;
+  shtReady = qmpReady = false;
+  bmpOnly = false;
+  failCount = 0;
+  cur.p = 0;                               // 前のセンサーの気圧を残さない
+
+  if (i2cAck(SHT3X_I2C_ADDR)) {
+    shtReady = sht3x.begin(&Wire, SHT3X_I2C_ADDR, PIN_SDA, PIN_SCL, 400000U);
+    if (shtReady) {
+      qmpReady = qmp.begin(&Wire, QMP6988_SLAVE_ADDRESS_L, PIN_SDA, PIN_SCL, 400000U);
+      sensorType = SENSOR_ENV3;
+      Serial.printf("センサー: ENV III (SHT30%s)\n", qmpReady ? " + QMP6988" : "のみ。QMP6988は未検出");
+      return;
+    }
+  }
+
+  const uint8_t addrs[] = {0x76, 0x77};
+  for (uint8_t a : addrs) {
+    uint8_t id = MiniBME280::chipId(Wire, a);
+    if (id == 0x60 && bme.begin(Wire, a)) {
+      sensorType = SENSOR_BME280;
+      Serial.printf("センサー: BME280 (0x%02X)\n", a);
+      return;
+    }
+    if (id == 0x56 || id == 0x57 || id == 0x58) bmpOnly = true;
+  }
 }
 
 void readSensor() {
-  initSensors();                         // 未検出なら再試行(抜き差しにも対応)
-  if (!shtReady || !sht3x.update()) { cur.ok = false; setLed(0, true); return; }
-  float t = sht3x.cTemp + TEMP_OFFSET;
-  float h = sht3x.humidity;
-  if (isnan(t) || isnan(h)) { cur.ok = false; setLed(0, true); return; }
-  // 気圧はWBGTに使わない表示用。読めなければ前回値(未取得なら0=非表示)
-  if (qmpReady && qmp.update()) {
-    float pr = qmp.pressure;
-    if (pr > 2000.0f) pr /= 100.0f;      // Pa → hPa
-    if (pr >= 300.0f && pr <= 1100.0f) cur.p = pr;   // 範囲外は異常値として無視
+  if (sensorType == SENSOR_NONE) detectSensor();   // 未接続でも毎回探す(抜き差しに対応)
+
+  bool ok = false;
+  float t = 0, h = 0, pr = 0;
+  if (sensorType == SENSOR_ENV3) {
+    if (!qmpReady) qmpReady = qmp.begin(&Wire, QMP6988_SLAVE_ADDRESS_L, PIN_SDA, PIN_SCL, 400000U);
+    if (sht3x.update()) { t = sht3x.cTemp; h = sht3x.humidity; ok = true; }
+    if (ok && qmpReady && qmp.update()) {
+      pr = qmp.pressure;
+      if (pr > 2000.0f) pr /= 100.0f;      // Pa → hPa
+    }
+  } else if (sensorType == SENSOR_BME280) {
+    ok = bme.read(t, h, pr);
   }
+  if (ok) {
+    t += TEMP_OFFSET;
+    if (isnan(t) || isnan(h)) ok = false;
+  }
+
+  if (!ok) {
+    // 3回続けて失敗したらセンサーを取り外したとみなし、次回から判別し直す
+    if (sensorType != SENSOR_NONE && ++failCount >= 3) sensorType = SENSOR_NONE;
+    cur.ok = false;
+    setLed(0, true);
+    return;
+  }
+  failCount = 0;
+  // 気圧はWBGTに使わない表示用。範囲外は異常値として無視(未取得なら0=「--」表示)
+  if (pr >= 300.0f && pr <= 1100.0f) cur.p = pr;
   cur.ok = true;
   cur.t = t; cur.h = h;
   cur.wbgt = calcWbgt(t, h);
@@ -137,7 +204,7 @@ const $=id=>document.getElementById(id);
 async function tick(){
   try{
     const r=await fetch('/api',{cache:'no-store'}); const d=await r.json();
-    if(!d.ok){$('lv').textContent='センサーエラー';return;}
+    if(!d.ok){$('lv').textContent=d.sensor==='BMP280-unsupported'?'BMP280は湿度がなく非対応です':'センサーエラー';return;}
     const L=LV[d.level];
     document.documentElement.style.setProperty('--bg',L.bg);
     document.documentElement.style.setProperty('--fg',L.fg);
@@ -145,7 +212,7 @@ async function tick(){
     $('lv').textContent=L.n; $('ad').textContent=L.a;
     $('t').textContent=d.t.toFixed(1); $('h').textContent=d.h.toFixed(0);
     $('p').textContent=d.p>0?d.p.toFixed(0):'--';
-    $('ft').textContent=(d.mode==='AP'?'APモード':'WiFi接続')+' / '+d.ip+' / 日射なしの簡易推定値';
+    $('ft').textContent=(d.mode==='AP'?'APモード':'WiFi接続')+' / '+d.ip+' / センサー: '+d.sensor+' / 日射なしの簡易推定値';
   }catch(e){$('lv').textContent='通信エラー';}
 }
 tick(); setInterval(tick,2000);
@@ -153,11 +220,11 @@ tick(); setInterval(tick,2000);
 
 void handleApi() {
   String ip = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-  char buf[220];
+  char buf[260];
   snprintf(buf, sizeof(buf),
-    "{\"ok\":%s,\"wbgt\":%.2f,\"t\":%.2f,\"h\":%.1f,\"p\":%.1f,\"level\":%d,\"mode\":\"%s\",\"ip\":\"%s\"}",
+    "{\"ok\":%s,\"wbgt\":%.2f,\"t\":%.2f,\"h\":%.1f,\"p\":%.1f,\"level\":%d,\"mode\":\"%s\",\"sensor\":\"%s\",\"ip\":\"%s\"}",
     cur.ok ? "true" : "false", cur.wbgt, cur.t, cur.h, cur.p, cur.level,
-    apMode ? "AP" : "STA", ip.c_str());
+    apMode ? "AP" : "STA", sensorName(), ip.c_str());
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", buf);
 }
@@ -192,9 +259,10 @@ void setup() {
   led.begin(); led.setBrightness(25);
   led.setPixelColor(0, led.Color(255, 255, 255)); led.show();   // 起動中は白
 
-  initSensors();
-  if (!shtReady) Serial.println("SHT30が見つかりません(ENV IIIの接続を確認)");
-  if (!qmpReady) Serial.println("QMP6988が見つかりません(気圧は表示されません)");
+  Wire.begin(PIN_SDA, PIN_SCL, 400000);
+  detectSensor();
+  if (sensorType == SENSOR_NONE) Serial.println("センサーが見つかりません(ENV III / BME280の接続を確認)");
+  else if (sensorType == SENSOR_ENV3 && !qmpReady) Serial.println("QMP6988が見つかりません(気圧は表示されません)");
 
   startWiFi();
 
@@ -210,7 +278,7 @@ void loop() {
   if (millis() - last >= READ_INTERVAL_MS) {
     last = millis();
     readSensor();
-    if (cur.ok) Serial.printf("T=%.1f H=%.0f%% P=%.0fhPa WBGT=%.1f level=%d\n",
-                              cur.t, cur.h, cur.p, cur.wbgt, cur.level);
+    if (cur.ok) Serial.printf("[%s] T=%.1f H=%.0f%% P=%.0fhPa WBGT=%.1f level=%d\n",
+                              sensorName(), cur.t, cur.h, cur.p, cur.wbgt, cur.level);
   }
 }
